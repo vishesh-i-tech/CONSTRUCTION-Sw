@@ -1,8 +1,8 @@
 import { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, inArray } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { users } from '../db/schema.js';
+import { users, sites, siteAssignments } from '../db/schema.js';
 import { hashPin } from '../services/auth.service.js';
 import { requireOwner } from '../middleware/auth.js';
 import { normalizeIndianPhone } from '../utils/phone.js';
@@ -16,6 +16,11 @@ const createSupervisorSchema = z.object({
     .transform((val) => normalizeIndianPhone(val)),
   pin: z.string().regex(/^\d{4}$/, 'PIN must be exactly 4 digits'),
   language: z.enum(['hi', 'en']).default('hi'),
+  siteIds: z.array(z.string().uuid()).optional(),
+});
+
+const assignSupervisorSitesSchema = z.object({
+  siteIds: z.array(z.string().uuid()),
 });
 
 const resetPinSchema = z.object({
@@ -52,7 +57,42 @@ export const supervisorRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       .from(users)
       .where(and(eq(users.organizationId, orgId), eq(users.role, 'supervisor')));
 
-    return reply.status(200).send({ supervisors: supervisorList });
+    const supervisorIds = supervisorList.map((s) => s.id);
+    const assignedMap: Record<string, { id: string; name: string }[]> = {};
+
+    if (supervisorIds.length > 0) {
+      const assignmentRows = await db
+        .select({
+          userId: siteAssignments.userId,
+          siteId: sites.id,
+          siteName: sites.name,
+        })
+        .from(siteAssignments)
+        .innerJoin(sites, eq(siteAssignments.siteId, sites.id))
+        .where(
+          and(
+            eq(sites.organizationId, orgId),
+            eq(sites.isArchived, false),
+            inArray(siteAssignments.userId, supervisorIds)
+          )
+        );
+
+      for (const row of assignmentRows) {
+        if (!assignedMap[row.userId]) assignedMap[row.userId] = [];
+        assignedMap[row.userId].push({ id: row.siteId, name: row.siteName });
+      }
+    }
+
+    const enrichedSupervisors = supervisorList.map((sup) => {
+      const supSites = assignedMap[sup.id] || [];
+      return {
+        ...sup,
+        assignedSites: supSites,
+        assignedSiteIds: supSites.map((s) => s.id),
+      };
+    });
+
+    return reply.status(200).send({ supervisors: enrichedSupervisors });
   });
 
   // 2. Create Supervisor Account
@@ -71,7 +111,7 @@ export const supervisorRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       });
     }
 
-    const { name, phone, pin, language } = parsed.data;
+    const { name, phone, pin, language, siteIds } = parsed.data;
 
     // Check if phone number already exists
     const [existing] = await db
@@ -88,31 +128,64 @@ export const supervisorRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
       });
     }
 
+    let validSites: { id: string; name: string }[] = [];
+    if (siteIds && siteIds.length > 0) {
+      validSites = await db
+        .select({ id: sites.id, name: sites.name })
+        .from(sites)
+        .where(and(eq(sites.organizationId, orgId), inArray(sites.id, siteIds)));
+
+      if (validSites.length !== siteIds.length) {
+        return reply.status(400).send({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'One or more site IDs do not belong to your organization.',
+        });
+      }
+    }
+
     const pinHash = await hashPin(pin);
 
-    const [created] = await db
-      .insert(users)
-      .values({
-        organizationId: orgId,
-        role: 'supervisor',
-        name,
-        phone,
-        pinHash,
-        language,
-        isActive: true,
-      })
-      .returning({
-        id: users.id,
-        organizationId: users.organizationId,
-        role: users.role,
-        name: users.name,
-        phone: users.phone,
-        language: users.language,
-        isActive: users.isActive,
-        createdAt: users.createdAt,
-      });
+    const created = await db.transaction(async (tx) => {
+      const [sup] = await tx
+        .insert(users)
+        .values({
+          organizationId: orgId,
+          role: 'supervisor',
+          name,
+          phone,
+          pinHash,
+          language,
+          isActive: true,
+        })
+        .returning({
+          id: users.id,
+          organizationId: users.organizationId,
+          role: users.role,
+          name: users.name,
+          phone: users.phone,
+          language: users.language,
+          isActive: users.isActive,
+          createdAt: users.createdAt,
+        });
 
-    return reply.status(201).send({ supervisor: created });
+      for (const s of validSites) {
+        await tx.insert(siteAssignments).values({
+          siteId: s.id,
+          userId: sup.id,
+        });
+      }
+
+      return sup;
+    });
+
+    return reply.status(201).send({
+      supervisor: {
+        ...created,
+        assignedSites: validSites,
+        assignedSiteIds: validSites.map((s) => s.id),
+      },
+    });
   });
 
   // 3. Reset Supervisor PIN
@@ -203,6 +276,72 @@ export const supervisorRoutes: FastifyPluginAsync = async (fastify: FastifyInsta
     return reply.status(200).send({
       message: `Supervisor ${updated.isActive ? 'activated' : 'deactivated'} successfully.`,
       supervisor: updated,
+    });
+  });
+
+  // 5. Replace / Update Assigned Sites for a Supervisor
+  fastify.put('/api/v1/supervisors/:id/sites', async (request, reply) => {
+    const db = getDb();
+    if (!db) return reply.status(503).send({ error: 'Database unavailable' });
+
+    const orgId = request.user!.organizationId;
+    const { id } = request.params as { id: string };
+
+    const parsed = assignSupervisorSitesSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: parsed.error.issues[0]?.message || 'Invalid siteIds payload',
+      });
+    }
+
+    const [supervisor] = await db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, id), eq(users.organizationId, orgId), eq(users.role, 'supervisor')));
+
+    if (!supervisor) {
+      return reply.status(404).send({
+        statusCode: 404,
+        error: 'Not Found',
+        message: 'Supervisor not found in your organization.',
+      });
+    }
+
+    const uniqueSiteIds = Array.from(new Set(parsed.data.siteIds));
+    let validSites: { id: string; name: string }[] = [];
+
+    if (uniqueSiteIds.length > 0) {
+      validSites = await db
+        .select({ id: sites.id, name: sites.name })
+        .from(sites)
+        .where(and(eq(sites.organizationId, orgId), inArray(sites.id, uniqueSiteIds)));
+
+      if (validSites.length !== uniqueSiteIds.length) {
+        return reply.status(400).send({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'One or more site IDs are invalid or belong to a different organization.',
+        });
+      }
+    }
+
+    await db.transaction(async (tx) => {
+      await tx.delete(siteAssignments).where(eq(siteAssignments.userId, id));
+      for (const s of validSites) {
+        await tx.insert(siteAssignments).values({
+          siteId: s.id,
+          userId: id,
+        });
+      }
+    });
+
+    return reply.status(200).send({
+      message: 'Supervisor site permissions updated.',
+      supervisorId: id,
+      assignedSites: validSites,
+      assignedSiteIds: validSites.map((s) => s.id),
     });
   });
 };

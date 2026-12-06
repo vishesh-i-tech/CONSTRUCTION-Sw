@@ -6,6 +6,7 @@ import { sites, siteAssignments, users } from '../db/schema.js';
 import { authenticate, requireOwner } from '../middleware/auth.js';
 
 const createSiteSchema = z.object({
+  id: z.string().uuid().optional(),
   name: z.string().min(2, 'Work place name is required').max(255),
   locationText: z.string().min(2, 'Location description is required'),
   latitude: z.number().optional(),
@@ -136,8 +137,16 @@ export const siteRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
         locationText: sites.locationText,
         latitude: sites.latitude,
         longitude: sites.longitude,
+        siteType: sites.siteType,
+        workStatus: sites.workStatus,
+        paymentStatus: sites.paymentStatus,
+        startDate: sites.startDate,
+        expectedEndDate: sites.expectedEndDate,
+        completedDate: sites.completedDate,
+        notes: sites.notes,
         isArchived: sites.isArchived,
         createdAt: sites.createdAt,
+        updatedAt: sites.updatedAt,
       })
       .from(sites)
       .innerJoin(siteAssignments, eq(sites.id, siteAssignments.siteId))
@@ -199,9 +208,20 @@ export const siteRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
+    if (parsed.data.id) {
+      const [existingSite] = await db
+        .select()
+        .from(sites)
+        .where(and(eq(sites.id, parsed.data.id), eq(sites.organizationId, user.organizationId)));
+      if (existingSite) {
+        return reply.status(200).send({ site: existingSite });
+      }
+    }
+
     const [created] = await db
       .insert(sites)
       .values({
+        ...(parsed.data.id ? { id: parsed.data.id } : {}),
         organizationId: user.organizationId,
         name: parsed.data.name,
         locationText: parsed.data.locationText,
@@ -370,5 +390,29 @@ export const siteRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       .where(and(eq(siteAssignments.siteId, id), eq(siteAssignments.userId, userId)));
 
     return reply.status(200).send({ message: 'Supervisor unassigned successfully.' });
+  });
+
+  // 7. Delete Site (Owner Only)
+  fastify.delete('/api/v1/sites/:id', { preHandler: [requireOwner] }, async (request, reply) => {
+    const db = getDb();
+    if (!db) return reply.status(503).send({ error: 'Database unavailable' });
+
+    const user = request.user!;
+    const { id } = request.params as { id: string };
+
+    const [existing] = await db
+      .select()
+      .from(sites)
+      .where(and(eq(sites.id, id), eq(sites.organizationId, user.organizationId)));
+
+    if (!existing) {
+      return reply.status(404).send({ error: 'Work place not found in your organization' });
+    }
+
+    await db
+      .delete(sites)
+      .where(and(eq(sites.id, id), eq(sites.organizationId, user.organizationId)));
+
+    return reply.status(200).send({ message: 'Site deleted successfully.' });
   });
 };

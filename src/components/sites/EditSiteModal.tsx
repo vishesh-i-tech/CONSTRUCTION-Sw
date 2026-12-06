@@ -3,6 +3,8 @@ import { useTheme } from '../../core/theme/ThemeContext';
 import { Site } from '../../types';
 import { db } from '../../core/db/database';
 import { toDisplayDate, toIsoDate, formatAuditTimestamp } from '../../utils/dateUtils';
+import { getStoredAccessToken } from '../../services/apiClient';
+import { enqueueSyncMutation } from '../../core/sync/syncEngine';
 import {
   Building2,
   MapPin,
@@ -129,7 +131,7 @@ export const EditSiteModal: React.FC<EditSiteModalProps> = ({
     try {
       const finalType = siteType === 'Other' && customCategory.trim() ? (customCategory.trim() as any) : siteType;
       const nowIso = new Date().toISOString();
-      await db.sites.update(site.id, {
+      const updatedFields = {
         name: name.trim(),
         location: location.trim() || 'Site Area',
         siteType: finalType,
@@ -142,7 +144,25 @@ export const EditSiteModal: React.FC<EditSiteModalProps> = ({
         expectedEndDate: expectedEndDate ? toIsoDate(expectedEndDate) : undefined,
         notes: notes.trim() || undefined,
         updatedAt: nowIso,
-      });
+      };
+      await db.sites.update(site.id, updatedFields);
+
+      if (getStoredAccessToken()) {
+        await enqueueSyncMutation('site', 'update', {
+          id: site.id,
+          name: updatedFields.name,
+          locationText: updatedFields.location,
+          siteType: updatedFields.siteType,
+          estimatedBudget: updatedFields.estimatedBudget,
+          workStatus: updatedFields.workStatus,
+          paymentStatus: updatedFields.paymentStatus,
+          clientName: updatedFields.clientName,
+          clientPhone: updatedFields.clientPhone,
+          startDate: updatedFields.startDate,
+          expectedEndDate: updatedFields.expectedEndDate,
+          notes: updatedFields.notes,
+        });
+      }
 
       onSiteUpdated();
       onClose();

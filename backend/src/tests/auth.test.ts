@@ -91,7 +91,31 @@ test('Phase 1 Auth & Roles: Full Multi-tenant Auth Lifecycle', async () => {
     });
     assert.strictEqual(validLoginRes.statusCode, 200);
 
-    // 4. Owner A creates a Supervisor with 4-digit PIN
+    // 3b. Owner A Login using Phone Number + Password
+    const phoneLoginRes = await server.inject({
+      method: 'POST',
+      url: '/api/v1/auth/owner/login',
+      payload: { phone: ownerAPhone, password: 'SecurePassword123!' },
+    });
+    assert.strictEqual(phoneLoginRes.statusCode, 200);
+    const phoneLoginData = JSON.parse(phoneLoginRes.payload);
+    assert.strictEqual(phoneLoginData.user.organizationId, orgAId);
+
+    // 4. Owner A creates a Site & a Supervisor with 4-digit PIN + site permission
+    const customSiteId = crypto.randomUUID();
+    const createSiteRes = await server.inject({
+      method: 'POST',
+      url: '/api/v1/sites',
+      headers: { authorization: `Bearer ${ownerAToken}` },
+      payload: {
+        id: customSiteId,
+        name: 'Turso Auth Project',
+        locationText: 'Sector 21',
+      },
+    });
+    assert.strictEqual(createSiteRes.statusCode, 201);
+    assert.strictEqual(JSON.parse(createSiteRes.payload).site.id, customSiteId);
+
     const createSupRes = await server.inject({
       method: 'POST',
       url: '/api/v1/supervisors',
@@ -101,14 +125,16 @@ test('Phase 1 Auth & Roles: Full Multi-tenant Auth Lifecycle', async () => {
         phone: supervisorAPhone,
         pin: '4321',
         language: 'hi',
+        siteIds: [customSiteId],
       },
     });
     assert.strictEqual(createSupRes.statusCode, 201);
     const createSupData = JSON.parse(createSupRes.payload);
     supervisorAId = createSupData.supervisor.id;
     assert.strictEqual(createSupData.supervisor.role, 'supervisor');
+    assert.deepStrictEqual(createSupData.supervisor.assignedSiteIds, [customSiteId]);
 
-    // 5. Supervisor A Login with 4-digit PIN
+    // 5. Supervisor A Login with 4-digit PIN returns assignedSiteIds
     const supLoginWrongPin = await server.inject({
       method: 'POST',
       url: '/api/v1/auth/supervisor/login',
@@ -124,7 +150,18 @@ test('Phase 1 Auth & Roles: Full Multi-tenant Auth Lifecycle', async () => {
     assert.strictEqual(supLoginValid.statusCode, 200);
     const supLoginData = JSON.parse(supLoginValid.payload);
     assert.ok(supLoginData.tokens.accessToken);
+    assert.deepStrictEqual(supLoginData.user.assignedSiteIds, [customSiteId]);
     supervisorAToken = supLoginData.tokens.accessToken;
+
+    // 5b. Owner A updates Supervisor A's site permissions via PUT /supervisors/:id/sites
+    const replacePermsRes = await server.inject({
+      method: 'PUT',
+      url: `/api/v1/supervisors/${supervisorAId}/sites`,
+      headers: { authorization: `Bearer ${ownerAToken}` },
+      payload: { siteIds: [] },
+    });
+    assert.strictEqual(replacePermsRes.statusCode, 200);
+    assert.deepStrictEqual(JSON.parse(replacePermsRes.payload).assignedSiteIds, []);
 
     // 6. Token Refresh
     const refreshRes = await server.inject({

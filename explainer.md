@@ -1583,3 +1583,17 @@ This document tracks all technologies, libraries, and architectural modules used
   - Enforced solid background CSS tokens (`.bg-surface { background-color: #FFFFFF !important; }`) across all modal windows.
 - **A short, simple summary:** Full-screen responsive desktop experience with solid white modals and zero dark border bars.
 
+
+---
+
+### 27. Technology: Cross-Device Turso Authentication, Site Sync & Supervisor Permissions Pipeline (`auth.ts`, `supervisors.ts`, `sites.ts`, `syncEngine.ts`, `TeamManagementModal.tsx`)
+- **Name of the Technology:** Multi-Device Turso/libSQL Authentication & Role-Scoped Site Permissions Sync
+- **What it does (Role & Purpose):**
+  - Allows Owners to sign up and log in from any device using their 10-digit phone number (or email) and PIN/password stored securely in Turso (`users` and `organizations` tables).
+  - Enables Owners to create Sites synced with the cloud database, provision Supervisors with 4-digit PINs, and assign or revoke project permissions per supervisor.
+  - Allows Supervisors to sign in on any device with their phone number + 4-digit PIN and automatically receive only the sites assigned to them.
+- **How it works (Under the Hood):**
+  - **Backend (`backend/src/routes/auth.ts`, `supervisors.ts`, `sites.ts`):** `POST /api/v1/auth/owner/login` accepts both `email` and `phone` (normalized via `normalizeIndianPhone`), `POST /api/v1/auth/supervisor/login` and `GET /api/v1/auth/me` return `assignedSiteIds` from `site_assignments`, `GET /api/v1/supervisors` enriches each supervisor with `assignedSites`, `PUT /api/v1/supervisors/:id/sites` updates project permissions transactionally, and `POST /api/v1/sites` accepts idempotent client-generated UUIDs (`crypto.randomUUID()`).
+  - **Frontend Sync (`src/core/sync/syncEngine.ts`, `src/services/apiClient.ts`):** `syncSitesFromServer()` pulls cloud sites on login and startup (replacing stale assignments for supervisors and pushing offline-created UUID sites for owners), while `enqueueSyncMutation('site', ...)` queues offline site creations, edits, and deletions.
+  - **UI & Security (`AuthScreen.tsx`, `TeamManagementModal.tsx`, `App.tsx`):** Rejects cloud `401`/`403`/`409` responses explicitly instead of bypassing them with stale local cache, clears JWT tokens on logout via `clearStoredTokens()`, and adds per-supervisor Site Permissions editing in `TeamManagementModal.tsx`.
+- **A short, simple summary:** Unifies Turso cloud authentication, site syncing, and supervisor project permissions so Owners and Supervisors can log in and collaborate across devices while preserving offline fallback.

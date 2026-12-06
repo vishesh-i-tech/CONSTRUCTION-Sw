@@ -24,13 +24,18 @@ const ownerSignupSchema = z.object({
     .min(8, 'Valid phone number is required')
     .max(32)
     .transform((val) => normalizeIndianPhone(val)),
-  password: z.string().min(6, 'Password must be at least 6 characters').max(100),
+  password: z.string().min(4, 'Password / PIN must be at least 4 characters').max(100),
 });
 
-const ownerLoginSchema = z.object({
-  email: z.string().email('Valid email is required'),
-  password: z.string().min(1, 'Password is required'),
-});
+const ownerLoginSchema = z
+  .object({
+    email: z.string().email('Valid email is required').optional(),
+    phone: z.string().min(8, 'Valid phone number is required').max(32).optional(),
+    password: z.string().min(1, 'Password is required'),
+  })
+  .refine((data) => Boolean(data.email || data.phone), {
+    message: 'Email or phone number is required',
+  });
 
 const supervisorLoginSchema = z.object({
   phone: z
@@ -43,7 +48,7 @@ const supervisorLoginSchema = z.object({
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
-  newPassword: z.string().min(6, 'New password must be at least 6 characters').max(100),
+  newPassword: z.string().min(4, 'New password must be at least 4 characters').max(100),
 });
 
 const refreshTokenSchema = z.object({
@@ -140,7 +145,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     });
   });
 
-  // 2. Owner Login (Email + Password) - Rate limited to 5 attempts / min
+  // 2. Owner Login (Email or Phone + Password) - Rate limited to 5 attempts / min
   fastify.post(
     '/api/v1/auth/owner/login',
     {
@@ -164,18 +169,28 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       });
     }
 
-    const { email, password } = parsed.data;
+    const { email, phone, password } = parsed.data;
 
-    const [user] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, email.toLowerCase()));
+    let user: typeof users.$inferSelect | undefined;
+    if (email) {
+      [user] = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, email.toLowerCase()));
+    } else if (phone) {
+      const normalized = normalizeIndianPhone(phone);
+      const rawTenDigits = phone.replace(/\D/g, '').slice(-10);
+      [user] = await db
+        .select()
+        .from(users)
+        .where(or(eq(users.phone, normalized), eq(users.phone, rawTenDigits)));
+    }
 
     if (!user || user.role !== 'owner' || !user.passwordHash) {
       return reply.status(401).send({
         statusCode: 401,
         error: 'Unauthorized',
-        message: 'Invalid email or password',
+        message: 'Invalid phone/email or password',
         code: 'INVALID_CREDENTIALS',
       });
     }
@@ -194,7 +209,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       return reply.status(401).send({
         statusCode: 401,
         error: 'Unauthorized',
-        message: 'Invalid email or password',
+        message: 'Invalid phone/email or password',
         code: 'INVALID_CREDENTIALS',
       });
     }
@@ -204,6 +219,11 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       .update(users)
       .set({ lastLoginAt: new Date().toISOString() })
       .where(eq(users.id, user.id));
+
+    const [org] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, user.organizationId));
 
     const tokens = generateTokens({
       userId: user.id,
@@ -216,6 +236,7 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       user: {
         id: user.id,
         organizationId: user.organizationId,
+        organizationName: org?.name,
         role: user.role,
         name: user.name,
         email: user.email,
@@ -251,11 +272,12 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
     }
 
     const { phone, pin } = parsed.data;
+    const rawTenDigits = phone.replace(/\D/g, '').slice(-10);
 
     const [supervisor] = await db
       .select()
       .from(users)
-      .where(eq(users.phone, phone));
+      .where(or(eq(users.phone, phone), eq(users.phone, rawTenDigits)));
 
     if (!supervisor || supervisor.role !== 'supervisor' || !supervisor.pinHash) {
       return reply.status(401).send({
@@ -291,6 +313,16 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       .set({ lastLoginAt: new Date().toISOString() })
       .where(eq(users.id, supervisor.id));
 
+    const [org] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, supervisor.organizationId));
+
+    const assignments = await db
+      .select({ siteId: siteAssignments.siteId })
+      .from(siteAssignments)
+      .where(eq(siteAssignments.userId, supervisor.id));
+
     const tokens = generateTokens({
       userId: supervisor.id,
       organizationId: supervisor.organizationId,
@@ -302,10 +334,12 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       user: {
         id: supervisor.id,
         organizationId: supervisor.organizationId,
+        organizationName: org?.name,
         role: supervisor.role,
         name: supervisor.name,
         phone: supervisor.phone,
         language: supervisor.language,
+        assignedSiteIds: assignments.map((a) => a.siteId),
       },
       tokens,
     });
@@ -438,8 +472,17 @@ export const authRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) =
       .from(organizations)
       .where(eq(organizations.id, user.organizationId));
 
+    let assignedSiteIds: string[] | undefined;
+    if (user.role === 'supervisor') {
+      const assignments = await db
+        .select({ siteId: siteAssignments.siteId })
+        .from(siteAssignments)
+        .where(eq(siteAssignments.userId, user.id));
+      assignedSiteIds = assignments.map((a) => a.siteId);
+    }
+
     return reply.status(200).send({
-      user,
+      user: assignedSiteIds ? { ...user, assignedSiteIds } : user,
       organization: org,
     });
   });

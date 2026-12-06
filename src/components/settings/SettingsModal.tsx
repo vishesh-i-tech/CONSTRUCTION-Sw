@@ -6,6 +6,7 @@ import { db } from '../../core/db/database';
 import { ConfirmDeleteModal } from '../common/ConfirmDeleteModal';
 import { hashCredential, verifyCredential, isEncryptedBackup } from '../../utils/cryptoUtils';
 import { GoogleDriveBackupSection } from './GoogleDriveBackupSection';
+import { apiChangeOwnerPassword, getStoredAccessToken } from '../../services/apiClient';
 import {
   Settings,
   User,
@@ -544,6 +545,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
 
+    const verifiedCurrentPin = enteredPin;
     setPinPromptOpen(false);
     setEnteredPin('');
     setPinError('');
@@ -568,6 +570,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         password: hashedPin,
         isPinLockEnabled: true,
       });
+      if (getStoredAccessToken() && account.role !== 'supervisor') {
+        await apiChangeOwnerPassword(verifiedCurrentPin, cleanPin).catch(() => {});
+      }
       setIsPinLockEnabled(true);
       setPinCode('');
       setPendingNewPin('');

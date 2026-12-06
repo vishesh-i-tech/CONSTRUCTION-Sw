@@ -1,12 +1,117 @@
 import { db } from '../db/database';
-import { SyncOutboxItem } from '../../types';
+import { Site, SyncOutboxItem } from '../../types';
 import {
   apiPresignUpload,
   apiUploadToR2,
   apiSubmitDailyRecord,
   apiCreateMaterialRequest,
   apiCreateTask,
+  apiGetSites,
+  apiCreateSite,
+  apiUpdateSite,
+  apiDeleteSite,
+  getStoredAccessToken,
 } from '../../services/apiClient';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function mapServerSiteToLocal(serverSite: any, contractorId: string): Site {
+  const fallbackDate = serverSite.createdAt
+    ? String(serverSite.createdAt).slice(0, 10)
+    : new Date().toISOString().slice(0, 10);
+
+  return {
+    id: serverSite.id,
+    contractorId,
+    name: serverSite.name,
+    location: serverSite.locationText || serverSite.location || 'Main Site Area',
+    siteType: serverSite.siteType || 'Residential',
+    estimatedBudget: Number(serverSite.estimatedBudget) || 0,
+    workStatus: serverSite.workStatus || 'ongoing',
+    paymentStatus: serverSite.paymentStatus || 'unpaid',
+    clientName: serverSite.clientName || undefined,
+    clientPhone: serverSite.clientPhone || undefined,
+    startDate: serverSite.startDate || fallbackDate,
+    expectedEndDate: serverSite.expectedEndDate || undefined,
+    completedDate: serverSite.completedDate || undefined,
+    notes: serverSite.notes || undefined,
+    coverPhoto: serverSite.coverPhoto || undefined,
+    createdAt: serverSite.createdAt || new Date().toISOString(),
+    updatedAt: serverSite.updatedAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * Pulls latest sites from backend (Turso) into local Dexie cache, and for owners
+ * pushes any offline-created UUID sites not yet in the cloud.
+ */
+export async function syncSitesFromServer(
+  accountId: string,
+  role?: string
+): Promise<{ pulled: number; pushed: number }> {
+  if (!getStoredAccessToken()) return { pulled: 0, pushed: 0 };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { pulled: 0, pushed: 0 };
+  }
+
+  const res = await apiGetSites(false);
+  if (!res.data?.sites) {
+    return { pulled: 0, pushed: 0 };
+  }
+
+  const serverSites: any[] = res.data.sites;
+  const serverIds = new Set(serverSites.map((s) => s.id));
+  let pushed = 0;
+
+  if (role === 'supervisor') {
+    const mapped = serverSites.map((s) => mapServerSiteToLocal(s, accountId));
+    await db.transaction('rw', [db.sites, db.account], async () => {
+      const existingLocal = await db.sites.where('contractorId').equals(accountId).toArray();
+      const staleIds = existingLocal.filter((s) => !serverIds.has(s.id)).map((s) => s.id);
+      if (staleIds.length > 0) {
+        await db.sites.bulkDelete(staleIds);
+      }
+      if (mapped.length > 0) {
+        await db.sites.bulkPut(mapped);
+      }
+      await db.account.update(accountId, {
+        assignedSiteIds: mapped.map((s) => s.id),
+      });
+    });
+    return { pulled: mapped.length, pushed: 0 };
+  }
+
+  // Owner: push local UUID sites missing on server, then upsert all cloud sites
+  const localSites = await db.sites.where('contractorId').equals(accountId).toArray();
+  for (const localSite of localSites) {
+    if (!serverIds.has(localSite.id) && UUID_REGEX.test(localSite.id)) {
+      const createRes = await apiCreateSite({
+        id: localSite.id,
+        name: localSite.name,
+        locationText: localSite.location || 'Main Site Area',
+        siteType: localSite.siteType,
+        estimatedBudget: localSite.estimatedBudget,
+        workStatus: localSite.workStatus,
+        paymentStatus: localSite.paymentStatus,
+        clientName: localSite.clientName,
+        clientPhone: localSite.clientPhone,
+        startDate: localSite.startDate,
+        expectedEndDate: localSite.expectedEndDate,
+        notes: localSite.notes,
+      });
+      if (createRes.data?.site) {
+        pushed++;
+      }
+    }
+  }
+
+  const mappedCloud = serverSites.map((s) => mapServerSiteToLocal(s, accountId));
+  if (mappedCloud.length > 0) {
+    await db.sites.bulkPut(mappedCloud);
+  }
+
+  return { pulled: mappedCloud.length, pushed };
+}
 
 let isProcessing = false;
 type SyncListener = (status: { isSyncing: boolean; pendingCount: number; lastSyncedAt: string | null }) => void;
@@ -194,6 +299,52 @@ export async function processSyncOutbox(): Promise<{ processed: number; failed: 
             await db.syncOutbox.update(item.id, {
               retryCount: item.retryCount + 1,
               errorMessage: res.error || 'Failed to sync site task',
+            });
+            failed++;
+          }
+        } else if (item.entity === 'site') {
+          const payload = { ...item.payload };
+          let ok = false;
+          let errMsg = 'Failed to sync site';
+          let statusCode: number | undefined;
+
+          if (item.action === 'create') {
+            const res = await apiCreateSite(payload);
+            ok = Boolean(res.data?.site);
+            if (!ok) {
+              errMsg = res.error || errMsg;
+              statusCode = 'statusCode' in res ? res.statusCode : undefined;
+            }
+          } else if (item.action === 'update') {
+            const { id, ...updateData } = payload;
+            const res = await apiUpdateSite(id, updateData);
+            ok = Boolean(res.data?.site);
+            if (!ok) {
+              errMsg = res.error || errMsg;
+              statusCode = 'statusCode' in res ? res.statusCode : undefined;
+            }
+          } else if (item.action === 'delete') {
+            const res = await apiDeleteSite(payload.id);
+            ok = !res.error || res.statusCode === 404;
+            if (!ok) {
+              errMsg = res.error || errMsg;
+              statusCode = 'statusCode' in res ? res.statusCode : undefined;
+            }
+          }
+
+          if (ok) {
+            await db.syncOutbox.delete(item.id);
+            processed++;
+          } else if (statusCode && statusCode >= 400 && statusCode < 500) {
+            await db.syncOutbox.update(item.id, {
+              status: 'failed',
+              errorMessage: errMsg,
+            });
+            failed++;
+          } else {
+            await db.syncOutbox.update(item.id, {
+              retryCount: item.retryCount + 1,
+              errorMessage: errMsg,
             });
             failed++;
           }

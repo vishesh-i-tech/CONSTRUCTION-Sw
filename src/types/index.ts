@@ -278,12 +278,13 @@ export interface SupervisorUser {
   isActive: boolean;
   language?: string;
   assignedSites?: { id: string; name: string }[];
+  assignedSiteIds?: string[];
   createdAt: string;
 }
 
 export interface SyncOutboxItem {
   id: string;
-  entity: 'daily_record' | 'labour' | 'material' | 'payment' | 'due' | 'task' | 'material_request' | 'site_task';
+  entity: 'site' | 'daily_record' | 'labour' | 'material' | 'payment' | 'due' | 'task' | 'material_request' | 'site_task';
   action: 'create' | 'update' | 'delete';
   payload: any;
   mediaBlobs?: { kind: 'photo' | 'audio'; siteId: string; mimeType: string; dataUrl: string }[];

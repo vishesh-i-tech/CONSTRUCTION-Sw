@@ -3,6 +3,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from './core/db/database';
 import { useTheme } from './core/theme/ThemeContext';
 import { clearGoogleAuthSession } from './utils/googleAuth';
+import { clearStoredTokens, getStoredAccessToken } from './services/apiClient';
+import { enqueueSyncMutation, processSyncOutbox, syncSitesFromServer } from './core/sync/syncEngine';
 import {
   Site,
   ToolRecord,
@@ -149,12 +151,15 @@ export const App: React.FC = () => {
     async () => {
       if (!activeAccountId) return [];
       const allSites = await db.sites.toArray();
+      if (currentAccount?.role === 'supervisor') {
+        return allSites.filter((s) => s.contractorId === activeAccountId);
+      }
       // Supports both active contractor ID and legacy sites if single account exists
       return allSites.filter(
         (s) => s.contractorId === activeAccountId || (!s.contractorId && accounts.length <= 1)
       );
     },
-    [activeAccountId, accounts.length]
+    [activeAccountId, accounts.length, currentAccount?.role]
   ) || [];
 
   const tools = useLiveQuery(
@@ -310,6 +315,10 @@ export const App: React.FC = () => {
             if (isMounted) {
               setInsights(smartIns);
             }
+            if (getStoredAccessToken()) {
+              syncSitesFromServer(acc.id, acc.role).catch(() => {});
+              processSyncOutbox().catch(() => {});
+            }
           }
         } else {
           if (isMounted) {
@@ -415,11 +424,16 @@ export const App: React.FC = () => {
     if (isNewAccount) {
       setIsOnboardingModalOpen(true);
     }
+    if (getStoredAccessToken()) {
+      syncSitesFromServer(account.id, account.role).catch(() => {});
+      processSyncOutbox().catch(() => {});
+    }
     refreshInsights(account.id);
   };
 
   const handleLogOut = () => {
     clearGoogleAuthSession(activeAccountId || undefined);
+    clearStoredTokens();
     localStorage.removeItem('sitesaathi_active_user_id');
     sessionStorage.removeItem('sitesaathi_unlocked');
     setActiveAccountId(null);
@@ -441,6 +455,7 @@ export const App: React.FC = () => {
 
   const handleClearAllData = async () => {
     clearGoogleAuthSession(activeAccountId || undefined);
+    clearStoredTokens();
     if (activeAccountId) {
       await db.clearAllData(activeAccountId);
     } else {
@@ -463,6 +478,9 @@ export const App: React.FC = () => {
       switch (deletingItem.type) {
         case 'site':
           await db.deleteSite(deletingItem.id);
+          if (getStoredAccessToken()) {
+            await enqueueSyncMutation('site', 'delete', { id: deletingItem.id });
+          }
           if (selectedSite?.id === deletingItem.id) {
             setSelectedSite(null);
           }

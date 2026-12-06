@@ -5,6 +5,7 @@ import { TRADE_CONFIGS, ALL_TRADE_KEYS } from '../../core/theme/tradeConfigs';
 import { db } from '../../core/db/database';
 import { hashCredential, verifyCredential } from '../../utils/cryptoUtils';
 import { apiOwnerLogin, apiOwnerSignup, apiSupervisorLogin } from '../../services/apiClient';
+import { syncSitesFromServer } from '../../core/sync/syncEngine';
 import {
   HardHat,
   Wrench,
@@ -179,30 +180,46 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       // SEC-DEF-001: Hash credentials using PBKDF2 with unique salt
       const hashedPin = await hashCredential(password.trim());
 
-      let orgId: string | undefined = undefined;
-      try {
-        const signupRes = await apiOwnerSignup({
-          companyName: companyName.trim() || `${name.trim()} Construction`,
-          name: name.trim(),
-          email: `${cleanPhone}@sitesaathi.local`,
-          phone: cleanPhone,
-          password: password.trim(),
-        });
-        if (signupRes.data?.organization?.id) {
-          orgId = signupRes.data.organization.id;
-        }
-      } catch {
-        // Offline registration fallback - works seamlessly offline
+      let cloudUserId: string | undefined;
+      let cloudEmail: string | undefined;
+      let orgId: string | undefined;
+      let orgName: string | undefined;
+
+      const signupRes = await apiOwnerSignup({
+        companyName: companyName.trim() || `${name.trim()} Construction`,
+        name: name.trim(),
+        email: `${cleanPhone}@sitesaathi.local`,
+        phone: cleanPhone,
+        password: password.trim(),
+      });
+
+      if (signupRes.data?.user && signupRes.data?.organization) {
+        cloudUserId = signupRes.data.user.id;
+        cloudEmail = signupRes.data.user.email;
+        orgId = signupRes.data.organization.id;
+        orgName = signupRes.data.organization.name;
+      } else if (signupRes.statusCode && signupRes.statusCode >= 400 && signupRes.statusCode < 500) {
+        // Explicit server rejection (e.g. phone already exists in Turso or validation error)
+        setErrorMsg(
+          signupRes.error ||
+            (language === 'hi'
+              ? 'यह खाता पहले से पंजीकृत है या विवरण अमान्य हैं।'
+              : 'Account already exists in cloud or input validation failed.')
+        );
+        setIsSubmitting(false);
+        return;
       }
 
       const newAccount: ContractorAccount = {
-        id: `contractor-${Date.now()}`,
+        id: cloudUserId || `contractor-${Date.now()}`,
         name: name.trim(),
         phone: cleanPhone,
+        email: cloudEmail,
         password: hashedPin,
         pinLock: hashedPin,
         isPinLockEnabled: true,
-        companyName: companyName.trim() || undefined,
+        companyName: companyName.trim() || orgName || undefined,
+        organizationName: orgName,
         trade: selectedTrade,
         role: 'owner',
         organizationId: orgId,
@@ -214,6 +231,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       await db.account.put(newAccount);
       localStorage.setItem('sitesaathi_active_user_id', newAccount.id);
+
+      if (orgId) {
+        await syncSitesFromServer(newAccount.id, 'owner').catch(() => {});
+      }
+
       setTrade(selectedTrade);
       onAuthenticated(newAccount, true);
     } catch (err) {
@@ -225,6 +247,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       );
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const recordFailedLoginAttempt = (fallbackMsg: string) => {
+    const nextFailed = failedAttempts + 1;
+    setFailedAttempts(nextFailed);
+    if (nextFailed >= 5) {
+      setLockoutTimer(30);
+      setErrorMsg(
+        language === 'hi'
+          ? '5 बार गलत पिन! सुरक्षा कारणों से 30 सेकंड के लिए प्रतीक्षा करें।'
+          : '5 incorrect attempts! Please wait 30 seconds before retrying.'
+      );
+    } else {
+      setErrorMsg(`${fallbackMsg} (${5 - nextFailed} ${language === 'hi' ? 'प्रयास शेष' : 'attempts remaining'})`);
     }
   };
 
@@ -243,7 +280,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     const cleanPhone = loginPhone.trim().replace(/\D/g, '');
 
     // ------------------------------------------------------------------
-    // Supervisor Authentication (Cloud with Offline PBKDF2 fallback)
+    // Supervisor Authentication (Turso Cloud first, Offline PBKDF2 fallback)
     // ------------------------------------------------------------------
     if (authRole === 'supervisor') {
       if (loginPassword.trim().length !== 4) {
@@ -257,11 +294,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       setIsSubmitting(true);
       try {
-        // 1. Attempt online API login
+        // 1. Attempt online Turso API login
         const onlineRes = await apiSupervisorLogin(cleanPhone, loginPassword.trim());
         if (onlineRes.data?.user) {
           const user = onlineRes.data.user;
           const hashedPin = await hashCredential(loginPassword.trim());
+          const existing = await db.account.get(user.id);
 
           const supervisorAccount: ContractorAccount = {
             id: user.id,
@@ -269,29 +307,45 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             phone: cleanPhone,
             role: 'supervisor',
             organizationId: user.organizationId,
-            assignedSiteIds: (user as any).assignedSiteIds || [],
+            organizationName: user.organizationName || existing?.organizationName,
+            assignedSiteIds: user.assignedSiteIds || [],
             password: hashedPin,
             pinLock: hashedPin,
             isPinLockEnabled: true,
-            trade: 'construction',
-            language,
+            trade: existing?.trade || 'construction',
+            language: (user.language as any) || existing?.language || language,
             themeMode: 'light',
             tutorialCompleted: true,
-            createdAt: new Date().toISOString(),
+            createdAt: existing?.createdAt || new Date().toISOString(),
           };
 
           await db.account.put(supervisorAccount);
           localStorage.setItem('sitesaathi_active_user_id', supervisorAccount.id);
-          setTrade('construction');
-          setLanguage(language);
+          await syncSitesFromServer(supervisorAccount.id, 'supervisor').catch(() => {});
+          setFailedAttempts(0);
+          setTrade(supervisorAccount.trade);
+          setLanguage(supervisorAccount.language);
           onAuthenticated(supervisorAccount, false);
+          return;
+        }
+
+        // If server explicitly rejected credentials / deactivated account, do NOT fall back to local cache
+        if (onlineRes.statusCode && onlineRes.statusCode >= 400 && onlineRes.statusCode < 500) {
+          if (onlineRes.statusCode === 401) {
+            recordFailedLoginAttempt(
+              onlineRes.error ||
+                (language === 'hi' ? 'फ़ोन नंबर या 4-अंकों का पिन गलत है' : 'Invalid supervisor phone or PIN')
+            );
+          } else {
+            setErrorMsg(onlineRes.error || 'Access denied.');
+          }
           return;
         }
 
         // 2. Offline fallback: Check local Dexie database for previously cached supervisor
         const allAccounts = await db.account.toArray();
         const matched = allAccounts.find(
-          (a) => a.phone.replace(/\D/g, '') === cleanPhone && a.role === 'supervisor'
+          (a) => a.phone.replace(/\D/g, '').slice(-10) === cleanPhone.slice(-10) && a.role === 'supervisor'
         );
 
         if (matched && (matched.password || matched.pinLock)) {
@@ -305,6 +359,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             onAuthenticated(matched, false);
             return;
           }
+          recordFailedLoginAttempt(
+            language === 'hi' ? 'गलत सुपरवाइज़र पिन दर्ज किया गया।' : 'Incorrect supervisor PIN.'
+          );
+          return;
         }
 
         setErrorMsg(
@@ -327,56 +385,79 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
 
     // ------------------------------------------------------------------
-    // Owner Authentication (Online API attempt + Offline Dexie fallback)
+    // Owner Authentication (Online Turso API first + Offline Dexie fallback)
     // ------------------------------------------------------------------
     setIsSubmitting(true);
     try {
       if (loginPassword.trim()) {
-        try {
-          const onlineRes = await apiOwnerLogin(cleanPhone, loginPassword.trim());
-          if (onlineRes.data?.user) {
-            const user = onlineRes.data.user;
-            const hashedPin = await hashCredential(loginPassword.trim());
-            const existing = await db.account.where('phone').equals(cleanPhone).first();
+        const onlineRes = await apiOwnerLogin(cleanPhone, loginPassword.trim());
+        if (onlineRes.data?.user) {
+          const user = onlineRes.data.user;
+          const hashedPin = await hashCredential(loginPassword.trim());
+          const allLocal = await db.account.toArray();
+          const existing = allLocal.find(
+            (a) => a.id === user.id || a.phone.replace(/\D/g, '').slice(-10) === cleanPhone.slice(-10)
+          );
 
-            const ownerAccount: ContractorAccount = existing
-              ? {
-                  ...existing,
-                  role: 'owner',
-                  organizationId: user.organizationId,
-                  name: user.name || existing.name,
-                }
-              : {
-                  id: user.id,
-                  name: user.name,
-                  phone: cleanPhone,
-                  role: 'owner',
-                  organizationId: user.organizationId,
-                  password: hashedPin,
-                  pinLock: hashedPin,
-                  isPinLockEnabled: true,
-                  trade: 'construction',
-                  language,
-                  themeMode: 'light',
-                  tutorialCompleted: false,
-                  createdAt: new Date().toISOString(),
-                };
+          const ownerAccount: ContractorAccount = existing
+            ? {
+                ...existing,
+                role: 'owner',
+                email: user.email || existing.email,
+                organizationId: user.organizationId,
+                organizationName: user.organizationName || existing.organizationName,
+                companyName: existing.companyName || user.organizationName,
+                name: user.name || existing.name,
+                password: hashedPin,
+                pinLock: existing.pinLock || hashedPin,
+              }
+            : {
+                id: user.id,
+                name: user.name,
+                phone: cleanPhone,
+                email: user.email,
+                role: 'owner',
+                organizationId: user.organizationId,
+                organizationName: user.organizationName,
+                companyName: user.organizationName,
+                password: hashedPin,
+                pinLock: hashedPin,
+                isPinLockEnabled: true,
+                trade: 'construction',
+                language: (user.language as any) || language,
+                themeMode: 'light',
+                tutorialCompleted: false,
+                createdAt: new Date().toISOString(),
+              };
 
-            await db.account.put(ownerAccount);
-            localStorage.setItem('sitesaathi_active_user_id', ownerAccount.id);
-            setTrade(ownerAccount.trade);
-            setLanguage(ownerAccount.language);
-            onAuthenticated(ownerAccount, false);
-            return;
+          await db.account.put(ownerAccount);
+          localStorage.setItem('sitesaathi_active_user_id', ownerAccount.id);
+          await syncSitesFromServer(ownerAccount.id, 'owner').catch(() => {});
+          setFailedAttempts(0);
+          setTrade(ownerAccount.trade);
+          setLanguage(ownerAccount.language);
+          onAuthenticated(ownerAccount, false);
+          return;
+        }
+
+        // If backend explicitly rejected credentials (401/403), do not bypass with stale local cache
+        if (onlineRes.statusCode === 401 || onlineRes.statusCode === 403) {
+          if (onlineRes.statusCode === 401) {
+            recordFailedLoginAttempt(
+              language === 'hi' ? 'गलत मोबाइल नंबर या पासवर्ड दर्ज किया गया।' : 'Incorrect phone or password.'
+            );
+          } else {
+            setErrorMsg(onlineRes.error || 'Account deactivated.');
           }
-        } catch {
-          // Fall through to offline Dexie authentication
+          return;
         }
       }
 
-      // Offline Dexie Check
+      // Offline Dexie fallback (when offline / backend unreachable)
       const allAccounts = await db.account.toArray();
-      const matched = allAccounts.find((a) => a.phone.replace(/\D/g, '') === cleanPhone);
+      const matched = allAccounts.find(
+        (a) => a.phone.replace(/\D/g, '').slice(-10) === cleanPhone.slice(-10)
+      );
 
       if (matched) {
         if (matched.password || matched.pinLock) {
@@ -384,26 +465,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           const verifyRes = await verifyCredential(loginPassword.trim(), targetCred);
 
           if (!verifyRes.isValid) {
-            const nextFailed = failedAttempts + 1;
-            setFailedAttempts(nextFailed);
-            if (nextFailed >= 5) {
-              setLockoutTimer(30);
-              setErrorMsg(
-                language === 'hi'
-                  ? '5 बार गलत पिन! सुरक्षा कारणों से 30 सेकंड के लिए प्रतीक्षा करें।'
-                  : '5 incorrect attempts! Please wait 30 seconds before retrying.'
-              );
-            } else {
-              setErrorMsg(
-                language === 'hi'
-                  ? `गलत पिन / पासवर्ड दर्ज किया गया। (${5 - nextFailed} प्रयास शेष)`
-                  : `Incorrect PIN / password. (${5 - nextFailed} attempts remaining)`
-              );
-            }
+            recordFailedLoginAttempt(
+              language === 'hi' ? 'गलत पिन / पासवर्ड दर्ज किया गया।' : 'Incorrect PIN / password.'
+            );
             return;
           }
 
-          // Successful verification! Reset failed counter
           setFailedAttempts(0);
 
           // SEC-DEF-001: Seamless backward-compatible migration for legacy plaintext accounts

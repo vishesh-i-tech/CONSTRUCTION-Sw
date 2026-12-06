@@ -7,8 +7,10 @@ import {
   apiCreateSupervisor,
   apiResetSupervisorPin,
   apiUpdateSupervisorStatus,
-  apiAssignSupervisors,
+  apiUpdateSupervisorSites,
+  getStoredAccessToken,
 } from '../../services/apiClient';
+import { syncSitesFromServer } from '../../core/sync/syncEngine';
 import {
   X,
   Users,
@@ -55,22 +57,35 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
   const [resettingSupervisor, setResettingSupervisor] = useState<SupervisorUser | null>(null);
   const [newPin, setNewPin] = useState('');
 
+  // Edit assigned sites / permissions state
+  const [assigningSupervisor, setAssigningSupervisor] = useState<SupervisorUser | null>(null);
+  const [editSiteIds, setEditSiteIds] = useState<string[]>([]);
+  const [isSavingSites, setIsSavingSites] = useState(false);
+
+  const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  const assignableSites = sites.filter((s) => UUID_REGEX.test(s.id));
+
   const loadTeam = async () => {
     setIsLoading(true);
     setErrorMessage('');
     try {
+      const activeId = localStorage.getItem('sitesaathi_active_user_id');
+      if (activeId && getStoredAccessToken()) {
+        await syncSitesFromServer(activeId, 'owner').catch(() => {});
+      }
+
       const res = await apiGetSupervisors();
-      if (res.data?.supervisors && res.data.supervisors.length > 0) {
+      if (res.data?.supervisors) {
         setSupervisors(res.data.supervisors as SupervisorUser[]);
       } else {
-        // Fallback: load local supervisors from local accounts
+        // Fallback: load local supervisors from local accounts when offline
         const localSupervisors = await db.account
           .where('role')
           .equals('supervisor')
           .toArray()
           .catch(() => []);
 
-        if (localSupervisors.length > 0) {
+        if (localSupervisors.length > 0 && !res.statusCode) {
           setSupervisors(
             localSupervisors.map((acc) => ({
               id: acc.id,
@@ -78,20 +93,15 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
               phone: acc.phone,
               role: 'supervisor',
               isActive: true,
-              assignedSiteIds: [],
+              assignedSites: [],
               createdAt: acc.createdAt || new Date().toISOString(),
             }))
           );
-        } else if (
-          res.error &&
-          !res.error.toLowerCase().includes('unauthorized') &&
-          !res.error.toLowerCase().includes('session')
-        ) {
+        } else if (res.error) {
           setErrorMessage(res.error);
         }
       }
     } catch {
-      // Local fallback on network failure
       const localSupervisors = await db.account
         .where('role')
         .equals('supervisor')
@@ -106,7 +116,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
             phone: acc.phone,
             role: 'supervisor',
             isActive: true,
-            assignedSiteIds: [],
+            assignedSites: [],
             createdAt: acc.createdAt || new Date().toISOString(),
           }))
         );
@@ -141,20 +151,24 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
     setSuccessMessage('');
 
     try {
+      const activeId = localStorage.getItem('sitesaathi_active_user_id');
+      if (activeId && getStoredAccessToken()) {
+        await syncSitesFromServer(activeId, 'owner').catch(() => {});
+      }
+
+      const validSiteIds = selectedSiteIds.filter((id) => UUID_REGEX.test(id));
       const res = await apiCreateSupervisor({
         name: name.trim(),
         phone: phone.trim().replace(/\D/g, ''),
         pin: pin.trim(),
+        siteIds: validSiteIds,
       });
 
       if (res.data?.supervisor) {
-        if (selectedSiteIds.length > 0) {
-          await apiAssignSupervisors(res.data.supervisor.id, selectedSiteIds).catch(() => {});
-        }
         setSuccessMessage(
           isHi
             ? `सुपरवाइज़र ${res.data.supervisor.name} सफलतापूर्वक जोड़ा गया!`
-            : `Supervisor ${res.data.supervisor.name} added successfully!`
+            : `Supervisor ${res.data.supervisor.name} added to cloud database!`
         );
         setName('');
         setPhone('');
@@ -162,67 +176,63 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
         setSelectedSiteIds([]);
         setIsAddOpen(false);
         loadTeam();
+      } else if (res.statusCode && res.statusCode >= 400) {
+        setErrorMessage(
+          res.error ||
+            (isHi
+              ? 'ऑनलाइन क्लाउड सर्वर में सुपरवाइज़र जोड़ने में त्रुटि हुई। कृपया दोबारा लॉगिन करें।'
+              : 'Failed to create supervisor on cloud server. Please ensure you are signed in online.')
+        );
       } else {
-        // Local offline fallback
-        const newSupId = `sup-${Date.now()}`;
-        await db.account.put({
-          id: newSupId,
-          name: name.trim(),
-          phone: phone.trim().replace(/\D/g, ''),
-          password: pin.trim(),
-          pinLock: pin.trim(),
-          trade: 'construction',
-          role: 'supervisor',
-          isPinLockEnabled: true,
-          language: 'en',
-          themeMode: 'light',
-          tutorialCompleted: true,
-          createdAt: new Date().toISOString(),
-        });
-
-        setSuccessMessage(
-          isHi
-            ? `सुपरवाइज़र ${name.trim()} सहेजा गया!`
-            : `Supervisor ${name.trim()} added successfully!`
+        setErrorMessage(
+          res.error ||
+            (isHi
+              ? 'दूसरे डिवाइस पर लॉगिन के लिए सुपरवाइज़र बनाते समय इंटरनेट चालू होना आवश्यक है।'
+              : 'Internet connection is required to create a supervisor for cross-device login.')
         );
-        setName('');
-        setPhone('');
-        setPin('');
-        setSelectedSiteIds([]);
-        setIsAddOpen(false);
-        loadTeam();
       }
     } catch {
-      // Offline fallback
-      const newSupId = `sup-${Date.now()}`;
-      await db.account.put({
-        id: newSupId,
-        name: name.trim(),
-        phone: phone.trim().replace(/\D/g, ''),
-        password: pin.trim(),
-        pinLock: pin.trim(),
-        trade: 'construction',
-        role: 'supervisor',
-        isPinLockEnabled: true,
-        language: 'en',
-        themeMode: 'light',
-        tutorialCompleted: true,
-        createdAt: new Date().toISOString(),
-      });
-
-      setSuccessMessage(
+      setErrorMessage(
         isHi
-          ? `सुपरवाइज़र ${name.trim()} सहेजा गया!`
-          : `Supervisor ${name.trim()} added successfully!`
+          ? 'सुपरवाइज़र बनाने के लिए ऑनलाइन सर्वर से कनेक्शन आवश्यक है।'
+          : 'Online server connection is required to register supervisors.'
       );
-      setName('');
-      setPhone('');
-      setPin('');
-      setSelectedSiteIds([]);
-      setIsAddOpen(false);
-      loadTeam();
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleSaveSitePermissions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assigningSupervisor) return;
+    setIsSavingSites(true);
+    setErrorMessage('');
+    setSuccessMessage('');
+
+    try {
+      const activeId = localStorage.getItem('sitesaathi_active_user_id');
+      if (activeId && getStoredAccessToken()) {
+        await syncSitesFromServer(activeId, 'owner').catch(() => {});
+      }
+
+      const validSiteIds = editSiteIds.filter((id) => UUID_REGEX.test(id));
+      const res = await apiUpdateSupervisorSites(assigningSupervisor.id, validSiteIds);
+      if (res.data) {
+        setSuccessMessage(
+          isHi
+            ? `${assigningSupervisor.name} के प्रोजेक्ट परमिशन अपडेट हो गए!`
+            : `Project permissions updated for ${assigningSupervisor.name}!`
+        );
+        setAssigningSupervisor(null);
+        setEditSiteIds([]);
+        loadTeam();
+      } else {
+        setErrorMessage(res.error || 'Failed to update site permissions.');
+      }
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to update site permissions.');
+    } finally {
+      setIsSavingSites(false);
     }
   };
 
@@ -308,7 +318,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
           )}
 
           {/* Add Supervisor Action Button */}
-          {!isAddOpen && !resettingSupervisor && (
+          {!isAddOpen && !resettingSupervisor && !assigningSupervisor && (
             <button
               type="button"
               onClick={() => setIsAddOpen(true)}
@@ -381,7 +391,7 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                   {isHi ? 'असाइन की गई साइटें' : 'Assign Sites (Optional)'}
                 </label>
                 <div className="space-y-1.5 max-h-32 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl p-2 bg-white dark:bg-slate-900">
-                  {sites.map((site) => (
+                  {assignableSites.map((site) => (
                     <label key={site.id} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                       <input
                         type="checkbox"
@@ -398,8 +408,8 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                       <span className="truncate">{site.name}</span>
                     </label>
                   ))}
-                  {sites.length === 0 && (
-                    <p className="text-[11px] text-slate-400 italic">No sites created yet.</p>
+                  {assignableSites.length === 0 && (
+                    <p className="text-[11px] text-slate-400 italic">No synced sites created yet.</p>
                   )}
                 </div>
               </div>
@@ -415,6 +425,58 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                   <UserPlus className="w-3.5 h-3.5" />
                 )}
                 <span>{isHi ? 'खाता बनाएं' : 'Create Supervisor'}</span>
+              </button>
+            </form>
+          )}
+
+          {/* Assign Sites / Permissions Sub-Form */}
+          {assigningSupervisor && (
+            <form onSubmit={handleSaveSitePermissions} className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4" />
+                  <span>
+                    {isHi ? `साइट परमिशन: ${assigningSupervisor.name}` : `Site Permissions: ${assigningSupervisor.name}`}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setAssigningSupervisor(null)}
+                  className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {isHi ? 'रद्द' : 'Cancel'}
+                </button>
+              </div>
+
+              <div className="space-y-1.5 max-h-40 overflow-y-auto border border-blue-200 dark:border-blue-800 rounded-xl p-2.5 bg-white dark:bg-slate-900">
+                {assignableSites.map((site) => (
+                  <label key={site.id} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editSiteIds.includes(site.id)}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setEditSiteIds((prev) => [...prev, site.id]);
+                        } else {
+                          setEditSiteIds((prev) => prev.filter((id) => id !== site.id));
+                        }
+                      }}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span className="truncate">{site.name}</span>
+                  </label>
+                ))}
+                {assignableSites.length === 0 && (
+                  <p className="text-[11px] text-slate-400 italic">No cloud-synced sites available.</p>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingSites}
+                className="w-full py-2.5 bg-blue-600 text-white font-bold text-xs rounded-xl shadow-md hover:bg-blue-700 cursor-pointer disabled:opacity-50"
+              >
+                {isSavingSites ? (isHi ? 'सहेजा जा रहा है...' : 'Saving...') : (isHi ? 'परमिशन सेव करें' : 'Save Permissions')}
               </button>
             </form>
           )}
@@ -454,6 +516,58 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                   {isHi ? 'सेव करें' : 'Save'}
                 </button>
               </div>
+            </form>
+          )}
+
+          {/* Assign Sites / Permissions Sub-Form */}
+          {assigningSupervisor && (
+            <form onSubmit={handleSaveSitePermissions} className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
+                  <MapPin className="w-4 h-4" />
+                  <span>
+                    {isHi ? `साइट परमिशन: ${assigningSupervisor.name}` : `Site Permissions: ${assigningSupervisor.name}`}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setAssigningSupervisor(null)}
+                  className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  {isHi ? 'रद्द' : 'Cancel'}
+                </button>
+              </div>
+
+              <div className="space-y-1.5 max-h-40 overflow-y-auto border border-blue-200 dark:border-blue-800 rounded-xl p-2.5 bg-white dark:bg-slate-900">
+                {assignableSites.map((site) => (
+                  <label key={site.id} className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editSiteIds.includes(site.id)}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setEditSiteIds((prev) => [...prev, site.id]);
+                        } else {
+                          setEditSiteIds((prev) => prev.filter((id) => id !== site.id));
+                        }
+                      }}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span className="truncate">{site.name}</span>
+                  </label>
+                ))}
+                {assignableSites.length === 0 && (
+                  <p className="text-[11px] text-slate-400 italic">No cloud-synced sites available.</p>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingSites}
+                className="w-full py-2.5 bg-blue-600 text-white font-bold text-xs rounded-xl shadow-md hover:bg-blue-700 cursor-pointer disabled:opacity-50"
+              >
+                {isSavingSites ? (isHi ? 'सहेजा जा रहा है...' : 'Saving...') : (isHi ? 'परमिशन सेव करें' : 'Save Permissions')}
+              </button>
             </form>
           )}
 
@@ -516,9 +630,21 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                           <span>•</span>
                           <span className="flex items-center gap-1">
                             <MapPin className="w-3 h-3 text-slate-400" />
-                            {sup.assignedSites?.length || 0} Sites
+                            {sup.assignedSites?.length || sup.assignedSiteIds?.length || 0} Sites
                           </span>
                         </div>
+                        {sup.assignedSites && sup.assignedSites.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {sup.assignedSites.map((s) => (
+                              <span
+                                key={s.id}
+                                className="text-[10px] px-1.5 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900 font-medium"
+                              >
+                                {s.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -526,6 +652,25 @@ export const TeamManagementModal: React.FC<TeamManagementModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          setResettingSupervisor(null);
+                          setIsAddOpen(false);
+                          setAssigningSupervisor(sup);
+                          setEditSiteIds(
+                            sup.assignedSiteIds ||
+                              sup.assignedSites?.map((s) => s.id) ||
+                              []
+                          );
+                        }}
+                        title={isHi ? 'साइट परमिशन बदलें' : 'Assign Sites'}
+                        className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-blue-50 dark:hover:bg-slate-700 transition-colors shadow-2xs cursor-pointer"
+                      >
+                        <MapPin className="w-3.5 h-3.5 text-blue-600" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAssigningSupervisor(null);
                           setResettingSupervisor(sup);
                           setNewPin('');
                         }}

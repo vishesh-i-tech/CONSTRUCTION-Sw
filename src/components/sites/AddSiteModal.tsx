@@ -3,6 +3,8 @@ import { useTheme } from '../../core/theme/ThemeContext';
 import { Site } from '../../types';
 import { db } from '../../core/db/database';
 import { getTodayFormatted, getTodayIso, toIsoDate } from '../../utils/dateUtils';
+import { getStoredAccessToken } from '../../services/apiClient';
+import { enqueueSyncMutation } from '../../core/sync/syncEngine';
 import {
   Building2,
   MapPin,
@@ -146,7 +148,7 @@ export const AddSiteModal: React.FC<AddSiteModalProps> = ({
       const nowIso = new Date().toISOString();
 
       const newSite: Site = {
-        id: `site-${Date.now()}`,
+        id: crypto.randomUUID(),
         contractorId: activeContractorId,
         name: name.trim(),
         location: location.trim() || 'Main Site Area',
@@ -164,6 +166,22 @@ export const AddSiteModal: React.FC<AddSiteModalProps> = ({
       };
 
       await db.sites.put(newSite);
+      if (getStoredAccessToken()) {
+        await enqueueSyncMutation('site', 'create', {
+          id: newSite.id,
+          name: newSite.name,
+          locationText: newSite.location,
+          siteType: newSite.siteType,
+          estimatedBudget: newSite.estimatedBudget,
+          workStatus: newSite.workStatus,
+          paymentStatus: newSite.paymentStatus,
+          clientName: newSite.clientName,
+          clientPhone: newSite.clientPhone,
+          startDate: newSite.startDate,
+          expectedEndDate: newSite.expectedEndDate,
+          notes: newSite.notes,
+        });
+      }
       resetForm();
       onSiteCreated(newSite.id);
       onClose();

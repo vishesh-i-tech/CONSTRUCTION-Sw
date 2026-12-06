@@ -58,7 +58,7 @@ function onRefreshed(token: string) {
 export async function apiRequest<T = any>(
   path: string,
   options: RequestInit = {}
-): Promise<{ data: T; error: null } | { data: null; error: string; statusCode?: number }> {
+): Promise<{ data: T; error: null; statusCode?: number } | { data: null; error: string; statusCode?: number }> {
   const baseUrl = getBaseUrl();
   const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
   const headers = new Headers(options.headers || {});
@@ -148,9 +148,16 @@ export async function apiOwnerSignup(data: {
   password?: string;
 }) {
   const res = await apiRequest<{
-    message: string;
+    user: {
+      id: string;
+      organizationId: string;
+      name: string;
+      email?: string;
+      phone: string;
+      role: 'owner';
+      language?: string;
+    };
     organization: { id: string; name: string };
-    owner: { id: string; name: string; phone: string; role: 'owner' };
     tokens: { accessToken: string; refreshToken: string };
   }>('/api/v1/auth/owner/signup', {
     method: 'POST',
@@ -163,13 +170,27 @@ export async function apiOwnerSignup(data: {
   return res;
 }
 
-export async function apiOwnerLogin(phone: string, password?: string) {
+export async function apiOwnerLogin(identifier: string, password?: string) {
+  const trimmed = identifier.trim();
+  const bodyPayload = trimmed.includes('@')
+    ? { email: trimmed.toLowerCase(), password }
+    : { phone: trimmed, password };
+
   const res = await apiRequest<{
-    user: { id: string; name: string; phone: string; role: 'owner'; organizationId: string; organizationName: string };
+    user: {
+      id: string;
+      name: string;
+      email?: string;
+      phone: string;
+      role: 'owner';
+      organizationId: string;
+      organizationName?: string;
+      language?: string;
+    };
     tokens: { accessToken: string; refreshToken: string };
   }>('/api/v1/auth/owner/login', {
     method: 'POST',
-    body: JSON.stringify({ phone, password }),
+    body: JSON.stringify(bodyPayload),
   });
 
   if (res.data?.tokens) {
@@ -180,7 +201,16 @@ export async function apiOwnerLogin(phone: string, password?: string) {
 
 export async function apiSupervisorLogin(phone: string, pin: string) {
   const res = await apiRequest<{
-    user: { id: string; name: string; phone: string; role: 'supervisor'; organizationId: string; organizationName: string };
+    user: {
+      id: string;
+      name: string;
+      phone: string;
+      role: 'supervisor';
+      organizationId: string;
+      organizationName?: string;
+      language?: string;
+      assignedSiteIds?: string[];
+    };
     tokens: { accessToken: string; refreshToken: string };
   }>('/api/v1/auth/supervisor/login', {
     method: 'POST',
@@ -193,11 +223,28 @@ export async function apiSupervisorLogin(phone: string, pin: string) {
   return res;
 }
 
-export async function apiChangeOwnerPassword(oldPassword: string, newPassword: string) {
+export async function apiChangeOwnerPassword(currentPassword: string, newPassword: string) {
   return apiRequest('/api/v1/auth/owner/change-password', {
     method: 'POST',
-    body: JSON.stringify({ oldPassword, newPassword }),
+    body: JSON.stringify({ currentPassword, newPassword }),
   });
+}
+
+export async function apiGetAuthMe() {
+  return apiRequest<{
+    user: {
+      id: string;
+      organizationId: string;
+      role: 'owner' | 'supervisor';
+      name: string;
+      email?: string;
+      phone: string;
+      language?: string;
+      isActive: boolean;
+      assignedSiteIds?: string[];
+    };
+    organization?: { id: string; name: string };
+  }>('/api/v1/auth/me');
 }
 
 // -------------------------------------------------------------
@@ -213,7 +260,8 @@ export async function apiGetSupervisors() {
       role: 'supervisor';
       isActive: boolean;
       language?: string;
-      assignedSites: { id: string; name: string }[];
+      assignedSites?: { id: string; name: string }[];
+      assignedSiteIds?: string[];
       createdAt: string;
     }[];
   }>('/api/v1/supervisors');
@@ -224,20 +272,27 @@ export async function apiCreateSupervisor(data: {
   phone: string;
   pin: string;
   language?: string;
+  siteIds?: string[];
 }) {
   return apiRequest<{
-    message: string;
-    supervisor: { id: string; name: string; phone: string; role: 'supervisor' };
+    supervisor: {
+      id: string;
+      name: string;
+      phone: string;
+      role: 'supervisor';
+      assignedSites?: { id: string; name: string }[];
+      assignedSiteIds?: string[];
+    };
   }>('/api/v1/supervisors', {
     method: 'POST',
     body: JSON.stringify(data),
   });
 }
 
-export async function apiResetSupervisorPin(supervisorId: string, newPin: string) {
+export async function apiResetSupervisorPin(supervisorId: string, pin: string) {
   return apiRequest(`/api/v1/supervisors/${supervisorId}/pin`, {
     method: 'PATCH',
-    body: JSON.stringify({ newPin }),
+    body: JSON.stringify({ pin }),
   });
 }
 
@@ -245,6 +300,18 @@ export async function apiUpdateSupervisorStatus(supervisorId: string, isActive: 
   return apiRequest(`/api/v1/supervisors/${supervisorId}/status`, {
     method: 'PATCH',
     body: JSON.stringify({ isActive }),
+  });
+}
+
+export async function apiUpdateSupervisorSites(supervisorId: string, siteIds: string[]) {
+  return apiRequest<{
+    message: string;
+    supervisorId: string;
+    assignedSites: { id: string; name: string }[];
+    assignedSiteIds: string[];
+  }>(`/api/v1/supervisors/${supervisorId}/sites`, {
+    method: 'PUT',
+    body: JSON.stringify({ siteIds }),
   });
 }
 
@@ -259,6 +326,7 @@ export async function apiGetSites(includeArchived = false) {
 }
 
 export async function apiCreateSite(siteData: {
+  id?: string;
   name: string;
   locationText: string;
   latitude?: number;
@@ -271,10 +339,40 @@ export async function apiCreateSite(siteData: {
   clientPhone?: string;
   startDate?: string;
   expectedEndDate?: string;
+  notes?: string;
 }) {
   return apiRequest<{ site: any }>('/api/v1/sites', {
     method: 'POST',
     body: JSON.stringify(siteData),
+  });
+}
+
+export async function apiUpdateSite(
+  siteId: string,
+  siteData: {
+    name?: string;
+    locationText?: string;
+    siteType?: string;
+    estimatedBudget?: number;
+    workStatus?: string;
+    paymentStatus?: string;
+    clientName?: string;
+    clientPhone?: string;
+    startDate?: string;
+    expectedEndDate?: string;
+    notes?: string;
+    isArchived?: boolean;
+  }
+) {
+  return apiRequest<{ site: any }>(`/api/v1/sites/${siteId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(siteData),
+  });
+}
+
+export async function apiDeleteSite(siteId: string) {
+  return apiRequest(`/api/v1/sites/${siteId}`, {
+    method: 'DELETE',
   });
 }
 

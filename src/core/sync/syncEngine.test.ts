@@ -201,4 +201,21 @@ test('Phase 3 Sync Engine & API Client Tests', async (t) => {
     await db.siteTasks.delete(taskId);
     await db.syncOutbox.delete(outboxId);
   });
+
+  await t.test('enqueueSyncMutation supports site entity create/update/delete for cross-device sync', async () => {
+    const siteId = crypto.randomUUID();
+    const outboxId = await enqueueSyncMutation('site', 'create', {
+      id: siteId,
+      name: 'Turso Sync Test Site',
+      locationText: 'Noida Sector 62',
+    });
+    assert.ok(outboxId);
+    const item = await db.syncOutbox.get(outboxId);
+    assert.ok(item);
+    assert.equal(item.entity, 'site');
+    assert.equal(item.action, 'create');
+    assert.equal(item.payload.id, siteId);
+
+    await db.syncOutbox.delete(outboxId);
+  });
 });
