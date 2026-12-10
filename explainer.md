@@ -1597,3 +1597,15 @@ This document tracks all technologies, libraries, and architectural modules used
   - **Frontend Sync (`src/core/sync/syncEngine.ts`, `src/services/apiClient.ts`):** `syncSitesFromServer()` pulls cloud sites on login and startup (replacing stale assignments for supervisors and pushing offline-created UUID sites for owners), while `enqueueSyncMutation('site', ...)` queues offline site creations, edits, and deletions.
   - **UI & Security (`AuthScreen.tsx`, `TeamManagementModal.tsx`, `App.tsx`):** Rejects cloud `401`/`403`/`409` responses explicitly instead of bypassing them with stale local cache, clears JWT tokens on logout via `clearStoredTokens()`, and adds per-supervisor Site Permissions editing in `TeamManagementModal.tsx`.
 - **A short, simple summary:** Unifies Turso cloud authentication, site syncing, and supervisor project permissions so Owners and Supervisors can log in and collaborate across devices while preserving offline fallback.
+
+---
+
+### 28. Technology: Automated README Screenshot Pipeline (`scripts/capture-readme-screenshots.cjs`, Playwright)
+- **Name of the Technology:** Playwright Automated UI Screenshot Suite
+- **What it does (Role & Purpose):**
+  - Captures crisp, high-DPI (`deviceScaleFactor: 2`) screenshots directly from the live running web application into `docs/screenshots/` for documentation and the repository `README.md`.
+- **How it works (Under the Hood):**
+  - Uses Playwright (`chromium` via Microsoft Edge channel) against `http://localhost:5173`.
+  - Seeds realistic contractor data into Dexie IndexedDB (`db.seedDemoData` plus daily labour muster entries) and intercepts supervisor roster API calls cleanly during capture so the live Turso cloud database remains untouched.
+  - Captures 8 screens across desktop (`1280x840`) and mobile (`430x880`) viewports: Auth Sign-In, Owner Dashboard, Sites Management, Site Drilldown P&L, Labour Muster Roll, Team & Supervisor Permissions, WhatsApp Daily Digest, and Mobile Dashboard.
+- **A short, simple summary:** Reproducible headless-browser script that generates up-to-date desktop and mobile UI screenshots for `README.md`.

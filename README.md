@@ -3,8 +3,8 @@
 > **A local-first, offline-ready site record and daily ledger assistant built for contractors and site supervisors.**
 
 [![Web App](https://img.shields.io/badge/Web%20App-Live-2563EB.svg)](https://site-saathi.vercel.app)
-[![Android](https://img.shields.io/badge/Android-APK%20v1.0-10B981.svg)](https://github.com/vishesh-i-tech/SiteSaathi/releases/latest)
-[![Storage](https://img.shields.io/badge/Storage-100%25%20Offline%20IndexedDB-059669.svg)](https://dexie.org/)
+[![Android](https://img.shields.io/badge/Android-APK%20v1.0-10B981.svg)](https://github.com/vishesh-i-tech/CONSTRUCTION-Sw/releases/latest)
+[![Storage](https://img.shields.io/badge/Storage-Offline%20IndexedDB%20%2B%20Turso%20Cloud-059669.svg)](https://dexie.org/)
 [![Language](https://img.shields.io/badge/Language-English%20%7C%20Hindi-F59E0B.svg)](#)
 [![License](https://img.shields.io/badge/License-MIT-64748B.svg)](LICENSE)
 
@@ -15,8 +15,8 @@ SiteSaathi is an offline-first management assistant designed to help civil, plum
 ## 🔗 Quick Links
 
 - 🌐 **Live Web Application:** [https://site-saathi.vercel.app](https://site-saathi.vercel.app)
-- 📦 **GitHub Repository:** [https://github.com/vishesh-i-tech/SiteSaathi](https://github.com/vishesh-i-tech/SiteSaathi)
-- 📱 **Latest Android Release:** [Download SiteSaathi v1.0 APK](https://github.com/vishesh-i-tech/SiteSaathi/releases/latest)
+- 📦 **GitHub Repository:** [https://github.com/vishesh-i-tech/CONSTRUCTION-Sw](https://github.com/vishesh-i-tech/CONSTRUCTION-Sw)
+- 📱 **Latest Android Release:** [Download SiteSaathi v1.0 APK](https://github.com/vishesh-i-tech/CONSTRUCTION-Sw/releases/latest)
 - 📖 **Documentation Suite:** [`docs/Architecture.md`](docs/Architecture.md) | [`docs/User Guide.md`](docs/User%20Guide.md) | [`docs/Setup.md`](docs/Setup.md)
 
 ---
@@ -93,9 +93,31 @@ Every feature listed below is implemented in the codebase and verified through a
 
 ## 📸 User Experience & Interface
 
-> *Direct application UI screenshots are currently being prepared for the upcoming v1.1 gallery release. In the meantime, you can experience the live interactive application immediately on the web.*
+Real screenshots captured directly from the live running application across desktop and mobile viewports:
 
-To explore the interface, visit the **[Live Web Application](https://site-saathi.vercel.app)** on your mobile phone or desktop browser. You can test the bilingual toggle, create demo sites, test voice input, and export real sample PDF reports right away.
+### Desktop Workspace & Financial Control
+| Sign In (Owner & Supervisor PIN) | Owner Dashboard & Live KPIs |
+| :---: | :---: |
+| ![SiteSaathi Sign In Screen](docs/screenshots/01-auth-signin.png) | ![Owner Dashboard](docs/screenshots/02-owner-dashboard.png) |
+| *Role-aware login for Owners and 4-digit PIN Supervisors with English/Hindi toggle* | *Real-time Smart Insights, Active Sites, Daily Workers, Overdue Tools & Pending Dues* |
+
+| Multi-Site Budget & Status Cards | Site Financial Drilldown & P&L |
+| :---: | :---: |
+| ![Sites Management](docs/screenshots/03-sites-management.png) | ![Site Details Drilldown](docs/screenshots/04-site-details.png) |
+| *Decoupled physical work status vs. client payment progress across active sites* | *Itemized budget vs. expense breakdown, client receipts, and instant PDF export* |
+
+### Field Operations, Team Permissions & Reporting
+| Daily Labour Muster Roll | Team & Supervisor Permissions |
+| :---: | :---: |
+| ![Labour Register](docs/screenshots/05-labour-muster.png) | ![Team & Supervisor Management](docs/screenshots/06-team-permissions.png) |
+| *Calendar attendance log with site filters, Photo OCR scan, and PDF muster export* | *Owner control to provision supervisors with 4-digit PINs and assign project access* |
+
+| Automated WhatsApp Daily Digest | Mobile Field App View |
+| :---: | :---: |
+| ![Daily WhatsApp Digest](docs/screenshots/07-whatsapp-digest.png) | <img src="docs/screenshots/08-mobile-dashboard.png" alt="Mobile Contractor Dashboard" width="280" /> |
+| *8:30 PM IST executive summary with 1-tap `wa.me` sharing and clipboard copy* | *Responsive touch-friendly mobile interface designed for on-site use* |
+
+To explore the interactive interface yourself, visit the **[Live Web Application](https://site-saathi.vercel.app)** on your mobile phone or desktop browser, or run it locally using the instructions below.
 
 ---
 
@@ -165,7 +187,7 @@ No installation required. Open the link on any smartphone, tablet, or desktop:
 You can install SiteSaathi as a standalone Android app:
 
 1. Download the latest release package:  
-   📲 **[`SiteSaathi v1.0.apk`](https://github.com/vishesh-i-tech/SiteSaathi/releases/latest)** *(File size: ~6.70 MB)*
+   📲 **[`SiteSaathi v1.0.apk`](https://github.com/vishesh-i-tech/CONSTRUCTION-Sw/releases/latest)** *(File size: ~6.70 MB)*
 2. Open the downloaded file in your Android File Manager.
 3. When prompted, permit "Install unknown apps" for your browser or file manager.
 4. Tap **Install** to complete setup.
@@ -184,10 +206,10 @@ You can install SiteSaathi as a standalone Android app:
 ### 1. Clone & Install
 ```bash
 # Clone the repository
-git clone https://github.com/vishesh-i-tech/SiteSaathi.git
+git clone https://github.com/vishesh-i-tech/CONSTRUCTION-Sw.git
 
 # Navigate to project folder
-cd SiteSaathi
+cd CONSTRUCTION-Sw
 
 # Install dependencies
 npm install
@@ -277,7 +299,9 @@ SiteSaathi/
 │   ├── Test Plan.md         # 42-case risk-based testing strategy
 │   ├── Test Report.md       # Evidence-based test audit & verification log
 │   ├── User Guide.md        # Bilingual contractor & supervisor manual
-│   └── reports/             # Architectural PDFs and report generator scripts
+│   ├── reports/             # Architectural PDFs and report generator scripts
+│   └── screenshots/         # Live UI screenshots embedded in README.md
+├── scripts/                 # APK build, recording, and README screenshot scripts
 ├── releases/                # Verified APK distributions and release notes
 │   ├── Release Notes.md     # v1.0 release verification & checksum log
 │   └── SiteSaathi v1.0.apk  # Verified signed Android release binary (local)
@@ -311,7 +335,7 @@ An honest project needs clear boundaries:
 
 ### Contributing
 Feedback, bug reports, and suggestions are warmly welcome!
-- If you find a bug or want to suggest a field workflow enhancement, please open an issue on the **[GitHub Issues page](https://github.com/vishesh-i-tech/SiteSaathi/issues)**.
+- If you find a bug or want to suggest a field workflow enhancement, please open an issue on the **[GitHub Issues page](https://github.com/vishesh-i-tech/CONSTRUCTION-Sw/issues)**.
 - Pull requests are appreciated for bug fixes and documentation improvements.
 
 ---
